@@ -1,0 +1,1108 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no">
+<title>✈️ Epic Plane Evolution</title>
+<style>
+*{margin:0;padding:0;box-sizing:border-box}
+html,body{width:100%;height:100%;overflow:hidden;background:#0a0a2e;touch-action:none;user-select:none;-webkit-user-select:none}
+canvas{display:block;cursor:pointer}
+</style>
+</head>
+<body>
+<canvas id="c"></canvas>
+<script>
+(()=>{
+'use strict';
+
+// ═══════════════════════════════════════════════════════════
+//  CANVAS SETUP
+// ═══════════════════════════════════════════════════════════
+const canvas = document.getElementById('c');
+const ctx = canvas.getContext('2d');
+let W, H, dpr, cx, cy;
+
+function resize(){
+    dpr = Math.min(window.devicePixelRatio||1, 2);
+    W = window.innerWidth;
+    H = window.innerHeight;
+    canvas.width = W*dpr;
+    canvas.height = H*dpr;
+    canvas.style.width = W+'px';
+    canvas.style.height = H+'px';
+    ctx.setTransform(dpr,0,0,dpr,0,0);
+    cx = W/2; cy = H/2;
+}
+window.addEventListener('resize', resize);
+resize();
+
+// ═══════════════════════════════════════════════════════════
+//  ROUNDRECT POLYFILL (compatibility)
+// ═══════════════════════════════════════════════════════════
+function roundRect(x, y, w, h, r){
+    if(r > w/2) r = w/2;
+    if(r > h/2) r = h/2;
+    ctx.beginPath();
+    ctx.moveTo(x+r, y);
+    ctx.lineTo(x+w-r, y);
+    ctx.arcTo(x+w, y, x+w, y+r, r);
+    ctx.lineTo(x+w, y+h-r);
+    ctx.arcTo(x+w, y+h, x+w-r, y+h, r);
+    ctx.lineTo(x+r, y+h);
+    ctx.arcTo(x, y+h, x, y+h-r, r);
+    ctx.lineTo(x, y+r);
+    ctx.arcTo(x, y, x+r, y, r);
+    ctx.closePath();
+}
+
+// ═══════════════════════════════════════════════════════════
+//  AUDIO SYSTEM
+// ═══════════════════════════════════════════════════════════
+let audioCtx;
+function ensureAudio(){
+    if(!audioCtx){
+        try{ audioCtx = new (window.AudioContext||window.webkitAudioContext)(); }catch(e){}
+    }
+    if(audioCtx && audioCtx.state==='suspended') audioCtx.resume();
+}
+function playTone(freq, dur, type, vol){
+    if(!audioCtx) return;
+    type = type||'sine'; vol = vol||0.12;
+    try{
+        const o = audioCtx.createOscillator();
+        const g = audioCtx.createGain();
+        o.type = type;
+        o.frequency.value = freq;
+        g.gain.setValueAtTime(vol, audioCtx.currentTime);
+        g.gain.exponentialRampToValueAtTime(0.001, audioCtx.currentTime+dur);
+        o.connect(g); g.connect(audioCtx.destination);
+        o.start(); o.stop(audioCtx.currentTime+dur);
+    }catch(e){}
+}
+function sfxMerge(){ playTone(523,.12); setTimeout(()=>playTone(659,.12),60); setTimeout(()=>playTone(784,.18),120); }
+function sfxBuy(){ playTone(440,.08,'square',0.08); setTimeout(()=>playTone(554,.12,'square',0.08),50); }
+function sfxEvolve(){ playTone(523,.1); setTimeout(()=>playTone(659,.1),80); setTimeout(()=>playTone(784,.1),160); setTimeout(()=>playTone(1047,.2),240); }
+function sfxGood(){ playTone(660,.15); setTimeout(()=>playTone(880,.15),80); }
+function sfxBad(){ playTone(220,.2,'sawtooth',0.1); }
+function sfxClick(){ playTone(800,.05,'square',0.06); }
+function sfxLaunch(){ for(let i=0;i<5;i++) setTimeout(()=>playTone(300+i*80,.12,'sawtooth',0.04),i*40); }
+function sfxResult(){ for(let i=0;i<8;i++) setTimeout(()=>playTone(400+i*60,.12,'sine',0.08),i*80); }
+
+// ═══════════════════════════════════════════════════════════
+//  UTILITY
+// ═══════════════════════════════════════════════════════════
+const lerp = (a,b,t) => a+(b-a)*t;
+const clamp = (v,mn,mx) => Math.max(mn,Math.min(mx,v));
+const rand = (a,b) => Math.random()*(b-a)+a;
+const randInt = (a,b) => Math.floor(rand(a,b+1));
+
+// ═══════════════════════════════════════════════════════════
+//  PARTICLE SYSTEM
+// ═══════════════════════════════════════════════════════════
+let particles = [];
+function spawnParticles(x,y,color,count,speed,life){
+    count=count||12; speed=speed||3; life=life||0.7;
+    for(let i=0;i<count;i++){
+        const ang = Math.random()*Math.PI*2;
+        const spd = rand(speed*0.3, speed);
+        particles.push({ x,y, vx:Math.cos(ang)*spd, vy:Math.sin(ang)*spd, life,maxLife:life, size:rand(2,5), color });
+    }
+}
+function updateParticles(dt){
+    for(let i=particles.length-1;i>=0;i--){
+        const p=particles[i];
+        p.x+=p.vx; p.y+=p.vy; p.vx*=0.96; p.vy*=0.96; p.life-=dt;
+        if(p.life<=0) particles.splice(i,1);
+    }
+}
+function drawParticles(){
+    for(const p of particles){
+        const a=p.life/p.maxLife;
+        ctx.globalAlpha=a;
+        ctx.fillStyle=p.color;
+        ctx.beginPath();
+        ctx.arc(p.x,p.y,p.size*a,0,Math.PI*2);
+        ctx.fill();
+    }
+    ctx.globalAlpha=1;
+}
+
+// Floating texts
+let floatingTexts = [];
+function addFloat(x,y,text,color,size){ floatingTexts.push({x,y,text,color:color||'#fff',size:size||20,life:1,max:1}); }
+function updateFloats(dt){ for(let i=floatingTexts.length-1;i>=0;i--){ floatingTexts[i].y-=1.5; floatingTexts[i].life-=dt; if(floatingTexts[i].life<=0) floatingTexts.splice(i,1); } }
+function drawFloats(){
+    for(const f of floatingTexts){
+        ctx.globalAlpha=f.life/f.max;
+        ctx.fillStyle=f.color;
+        ctx.font='bold '+f.size+'px sans-serif';
+        ctx.textAlign='center';
+        ctx.fillText(f.text,f.x,f.y);
+    }
+    ctx.globalAlpha=1;
+}
+
+// ═══════════════════════════════════════════════════════════
+//  PLANE DEFINITIONS
+// ═══════════════════════════════════════════════════════════
+const PLANES = [
+    { name:'纸飞机',   color:'#F5F5F5', accent:'#BDBDBD', glow:'#ffffff', power:1 },
+    { name:'滑翔机',   color:'#81D4FA', accent:'#0288D1', glow:'#4FC3F7', power:3 },
+    { name:'螺旋桨机', color:'#A5D6A7', accent:'#2E7D32', glow:'#66BB6A', power:8 },
+    { name:'双翼机',   color:'#FFD54F', accent:'#F57F17', glow:'#FFEB3B', power:20 },
+    { name:'战斗机',   color:'#FFB74D', accent:'#E65100', glow:'#FF9800', power:50 },
+    { name:'喷气机',   color:'#EF5350', accent:'#B71C1C', glow:'#F44336', power:120 },
+    { name:'隐形机',   color:'#AB47BC', accent:'#6A1B9A', glow:'#CE93D8', power:300 },
+    { name:'火箭',     color:'#EC407A', accent:'#AD1457', glow:'#F48FB1', power:800 },
+];
+
+// ═══════════════════════════════════════════════════════════
+//  PLANE DRAWING (8 distinct shapes - no roundRect)
+// ═══════════════════════════════════════════════════════════
+function drawPlane(level, x, y, s, rot){
+    ctx.save();
+    ctx.translate(x, y);
+    if(rot) ctx.rotate(rot);
+    ctx.scale(s, s);
+    const p = PLANES[level];
+    ctx.lineWidth = 1.5/s;
+    ctx.lineJoin = 'round';
+
+    switch(level){
+    case 0: // Paper Plane - simple dart
+        ctx.fillStyle = p.color; ctx.strokeStyle = p.accent;
+        ctx.beginPath();
+        ctx.moveTo(0,-18); ctx.lineTo(-12,14); ctx.lineTo(0,8); ctx.lineTo(12,14);
+        ctx.closePath(); ctx.fill(); ctx.stroke();
+        // Fold line
+        ctx.fillStyle = p.accent;
+        ctx.beginPath();
+        ctx.moveTo(0,-18); ctx.lineTo(0,8); ctx.lineTo(-4,12); ctx.lineTo(0,-8);
+        ctx.closePath(); ctx.fill();
+        break;
+
+    case 1: // Glider - wide wings slim body
+        ctx.fillStyle = p.color; ctx.strokeStyle = p.accent;
+        // Body
+        ctx.beginPath();
+        ctx.moveTo(0,-15); ctx.lineTo(4,-8); ctx.lineTo(4,12); ctx.lineTo(0,16);
+        ctx.lineTo(-4,12); ctx.lineTo(-4,-8);
+        ctx.closePath(); ctx.fill(); ctx.stroke();
+        // Left wing
+        ctx.fillStyle = p.accent;
+        ctx.beginPath();
+        ctx.moveTo(-4,-2); ctx.lineTo(-24,4); ctx.lineTo(-20,7); ctx.lineTo(-4,4);
+        ctx.closePath(); ctx.fill(); ctx.stroke();
+        // Right wing
+        ctx.beginPath();
+        ctx.moveTo(4,-2); ctx.lineTo(24,4); ctx.lineTo(20,7); ctx.lineTo(4,4);
+        ctx.closePath(); ctx.fill(); ctx.stroke();
+        // Tail
+        ctx.fillStyle = p.color;
+        ctx.beginPath();
+        ctx.moveTo(-8,14); ctx.lineTo(0,10); ctx.lineTo(8,14); ctx.lineTo(0,16);
+        ctx.closePath(); ctx.fill(); ctx.stroke();
+        break;
+
+    case 2: // Prop Plane
+        ctx.strokeStyle = p.accent;
+        // Body
+        ctx.fillStyle = p.accent;
+        ctx.beginPath();
+        ctx.moveTo(0,-16); ctx.lineTo(5,-12); ctx.lineTo(5,12); ctx.lineTo(3,15);
+        ctx.lineTo(-3,15); ctx.lineTo(-5,12); ctx.lineTo(-5,-12);
+        ctx.closePath(); ctx.fill(); ctx.stroke();
+        // Wings
+        ctx.fillStyle = p.color;
+        ctx.beginPath();
+        ctx.moveTo(-5,-1); ctx.lineTo(-25,-3); ctx.lineTo(-25,4); ctx.lineTo(-5,5);
+        ctx.closePath(); ctx.fill(); ctx.stroke();
+        ctx.beginPath();
+        ctx.moveTo(5,-1); ctx.lineTo(25,-3); ctx.lineTo(25,4); ctx.lineTo(5,5);
+        ctx.closePath(); ctx.fill(); ctx.stroke();
+        // Tail
+        ctx.beginPath();
+        ctx.moveTo(-5,12); ctx.lineTo(-12,15); ctx.lineTo(-11,17); ctx.lineTo(-5,14);
+        ctx.closePath(); ctx.fill(); ctx.stroke();
+        ctx.beginPath();
+        ctx.moveTo(5,12); ctx.lineTo(12,15); ctx.lineTo(11,17); ctx.lineTo(5,14);
+        ctx.closePath(); ctx.fill(); ctx.stroke();
+        // Propeller
+        ctx.fillStyle = '#333';
+        ctx.beginPath();
+        ctx.moveTo(-7,-16); ctx.lineTo(0,-17); ctx.lineTo(7,-16); ctx.lineTo(0,-15);
+        ctx.closePath(); ctx.fill();
+        // Cockpit
+        ctx.fillStyle = '#4FC3F7';
+        ctx.beginPath(); ctx.arc(0,-6,3,0,Math.PI*2); ctx.fill();
+        break;
+
+    case 3: // Biplane
+        ctx.strokeStyle = '#8B6914';
+        // Body
+        ctx.fillStyle = p.accent;
+        ctx.beginPath();
+        ctx.moveTo(0,-14); ctx.lineTo(4,-10); ctx.lineTo(4,12); ctx.lineTo(0,15);
+        ctx.lineTo(-4,12); ctx.lineTo(-4,-10);
+        ctx.closePath(); ctx.fill(); ctx.stroke();
+        // Top wings
+        ctx.fillStyle = p.color; ctx.strokeStyle = p.accent;
+        ctx.beginPath();
+        ctx.moveTo(-4,-7); ctx.lineTo(-22,-9); ctx.lineTo(-22,-4); ctx.lineTo(-4,-3);
+        ctx.closePath(); ctx.fill(); ctx.stroke();
+        ctx.beginPath();
+        ctx.moveTo(4,-7); ctx.lineTo(22,-9); ctx.lineTo(22,-4); ctx.lineTo(4,-3);
+        ctx.closePath(); ctx.fill(); ctx.stroke();
+        // Bottom wings
+        ctx.beginPath();
+        ctx.moveTo(-4,2); ctx.lineTo(-20,0); ctx.lineTo(-20,5); ctx.lineTo(-4,6);
+        ctx.closePath(); ctx.fill(); ctx.stroke();
+        ctx.beginPath();
+        ctx.moveTo(4,2); ctx.lineTo(20,0); ctx.lineTo(20,5); ctx.lineTo(4,6);
+        ctx.closePath(); ctx.fill(); ctx.stroke();
+        // Struts
+        ctx.strokeStyle = '#8B6914'; ctx.lineWidth = 1;
+        ctx.beginPath(); ctx.moveTo(-14,-7); ctx.lineTo(-13,4); ctx.stroke();
+        ctx.beginPath(); ctx.moveTo(14,-7); ctx.lineTo(13,4); ctx.stroke();
+        // Propeller
+        ctx.fillStyle = '#333';
+        ctx.beginPath();
+        ctx.moveTo(-6,-14); ctx.lineTo(0,-15); ctx.lineTo(6,-14); ctx.lineTo(0,-13);
+        ctx.closePath(); ctx.fill();
+        // Tail
+        ctx.fillStyle = p.color;
+        ctx.beginPath();
+        ctx.moveTo(-8,12); ctx.lineTo(0,10); ctx.lineTo(8,12); ctx.lineTo(0,15);
+        ctx.closePath(); ctx.fill();
+        break;
+
+    case 4: // Fighter (swept wings)
+        ctx.strokeStyle = p.accent;
+        // Body
+        ctx.fillStyle = p.accent;
+        ctx.beginPath();
+        ctx.moveTo(0,-18); ctx.lineTo(5,-10); ctx.lineTo(5,12); ctx.lineTo(0,16);
+        ctx.lineTo(-5,12); ctx.lineTo(-5,-10);
+        ctx.closePath(); ctx.fill(); ctx.stroke();
+        // Swept wings
+        ctx.fillStyle = p.color;
+        ctx.beginPath();
+        ctx.moveTo(-5,0); ctx.lineTo(-26,10); ctx.lineTo(-22,13); ctx.lineTo(-5,6);
+        ctx.closePath(); ctx.fill(); ctx.stroke();
+        ctx.beginPath();
+        ctx.moveTo(5,0); ctx.lineTo(26,10); ctx.lineTo(22,13); ctx.lineTo(5,6);
+        ctx.closePath(); ctx.fill(); ctx.stroke();
+        // Tail fins
+        ctx.beginPath();
+        ctx.moveTo(-5,12); ctx.lineTo(-12,18); ctx.lineTo(-8,18); ctx.lineTo(-5,14);
+        ctx.closePath(); ctx.fill(); ctx.stroke();
+        ctx.beginPath();
+        ctx.moveTo(5,12); ctx.lineTo(12,18); ctx.lineTo(8,18); ctx.lineTo(5,14);
+        ctx.closePath(); ctx.fill(); ctx.stroke();
+        // Cockpit
+        ctx.fillStyle = '#4FC3F7';
+        ctx.beginPath();
+        ctx.moveTo(0,-10); ctx.lineTo(2.5,-5); ctx.lineTo(0,0); ctx.lineTo(-2.5,-5);
+        ctx.closePath(); ctx.fill();
+        break;
+
+    case 5: // Jet (delta wings, sleek)
+        ctx.strokeStyle = p.accent;
+        // Body
+        ctx.fillStyle = p.accent;
+        ctx.beginPath();
+        ctx.moveTo(0,-20);
+        ctx.lineTo(3,-16); ctx.lineTo(6,-6); ctx.lineTo(6,10);
+        ctx.lineTo(3,16); ctx.lineTo(-3,16); ctx.lineTo(-6,10);
+        ctx.lineTo(-6,-6); ctx.lineTo(-3,-16);
+        ctx.closePath(); ctx.fill(); ctx.stroke();
+        // Delta wings
+        ctx.fillStyle = p.color;
+        ctx.beginPath();
+        ctx.moveTo(-6,2); ctx.lineTo(-28,14); ctx.lineTo(-24,16); ctx.lineTo(-6,8);
+        ctx.closePath(); ctx.fill(); ctx.stroke();
+        ctx.beginPath();
+        ctx.moveTo(6,2); ctx.lineTo(28,14); ctx.lineTo(24,16); ctx.lineTo(6,8);
+        ctx.closePath(); ctx.fill(); ctx.stroke();
+        // Vertical tail
+        ctx.fillStyle = p.accent;
+        ctx.beginPath();
+        ctx.moveTo(-1,10); ctx.lineTo(-1,18); ctx.lineTo(1,18); ctx.lineTo(1,10);
+        ctx.closePath(); ctx.fill();
+        // Cockpit
+        ctx.fillStyle = '#4FC3F7';
+        ctx.beginPath();
+        ctx.moveTo(0,-12); ctx.lineTo(2,-6); ctx.lineTo(0,0); ctx.lineTo(-2,-6);
+        ctx.closePath(); ctx.fill();
+        // Engine glow
+        ctx.fillStyle = '#FF6F00';
+        ctx.beginPath(); ctx.arc(0,16,2.5,0,Math.PI*2); ctx.fill();
+        ctx.fillStyle = '#FFEB3B';
+        ctx.beginPath(); ctx.arc(0,16,1.2,0,Math.PI*2); ctx.fill();
+        break;
+
+    case 6: // Stealth / Flying Wing (B-2 shape)
+        ctx.strokeStyle = p.accent;
+        // Main wing shape
+        ctx.fillStyle = p.color;
+        ctx.beginPath();
+        ctx.moveTo(0,-16);
+        ctx.lineTo(-30,12); ctx.lineTo(-24,14);
+        ctx.lineTo(-8,6); ctx.lineTo(-6,14);
+        ctx.lineTo(0,10);
+        ctx.lineTo(6,14); ctx.lineTo(8,6);
+        ctx.lineTo(24,14); ctx.lineTo(30,12);
+        ctx.closePath(); ctx.fill(); ctx.stroke();
+        // Center body highlight
+        ctx.fillStyle = p.accent;
+        ctx.beginPath();
+        ctx.moveTo(0,-16); ctx.lineTo(-8,6); ctx.lineTo(0,10); ctx.lineTo(8,6);
+        ctx.closePath(); ctx.fill();
+        // Cockpit
+        ctx.fillStyle = '#90CAF9';
+        ctx.beginPath();
+        ctx.moveTo(0,-6); ctx.lineTo(3,0); ctx.lineTo(0,4); ctx.lineTo(-3,0);
+        ctx.closePath(); ctx.fill();
+        break;
+
+    case 7: // Rocket
+        ctx.strokeStyle = p.accent;
+        // Body
+        var rg = ctx.createLinearGradient(0,-22,0,16);
+        rg.addColorStop(0, p.color); rg.addColorStop(1, p.accent);
+        ctx.fillStyle = rg;
+        ctx.beginPath();
+        ctx.moveTo(0,-22);
+        ctx.lineTo(4,-18); ctx.lineTo(7,-8); ctx.lineTo(7,10);
+        ctx.lineTo(6,16); ctx.lineTo(-6,16);
+        ctx.lineTo(-7,10); ctx.lineTo(-7,-8); ctx.lineTo(-4,-18);
+        ctx.closePath(); ctx.fill(); ctx.stroke();
+        // Nose cone highlight
+        ctx.fillStyle = 'rgba(255,255,255,0.3)';
+        ctx.beginPath();
+        ctx.moveTo(0,-22); ctx.lineTo(-2,-16); ctx.lineTo(-3,-6); ctx.lineTo(0,-8);
+        ctx.closePath(); ctx.fill();
+        // Fins
+        ctx.fillStyle = p.accent;
+        ctx.beginPath();
+        ctx.moveTo(-7,8); ctx.lineTo(-14,18); ctx.lineTo(-6,16);
+        ctx.closePath(); ctx.fill(); ctx.stroke();
+        ctx.beginPath();
+        ctx.moveTo(7,8); ctx.lineTo(14,18); ctx.lineTo(6,16);
+        ctx.closePath(); ctx.fill(); ctx.stroke();
+        ctx.beginPath();
+        ctx.moveTo(0,10); ctx.lineTo(0,20); ctx.lineTo(2,16);
+        ctx.closePath(); ctx.fill();
+        // Windows
+        ctx.fillStyle = '#E1F5FE';
+        ctx.beginPath(); ctx.arc(0,-8,3,0,Math.PI*2); ctx.fill();
+        ctx.fillStyle = '#90CAF9';
+        ctx.beginPath(); ctx.arc(0,-1,2,0,Math.PI*2); ctx.fill();
+        // Flame
+        var t = Date.now()/80;
+        ctx.fillStyle = '#FFEB3B';
+        ctx.beginPath();
+        ctx.moveTo(-4,16); ctx.lineTo(0,24+Math.sin(t)*3); ctx.lineTo(4,16);
+        ctx.closePath(); ctx.fill();
+        ctx.fillStyle = '#FF9800';
+        ctx.beginPath();
+        ctx.moveTo(-3,16); ctx.lineTo(0,20+Math.sin(t+1)*2); ctx.lineTo(3,16);
+        ctx.closePath(); ctx.fill();
+        ctx.fillStyle = '#fff';
+        ctx.beginPath();
+        ctx.moveTo(-1.5,16); ctx.lineTo(0,19); ctx.lineTo(1.5,16);
+        ctx.closePath(); ctx.fill();
+        break;
+    }
+    ctx.restore();
+}
+
+// ═══════════════════════════════════════════════════════════
+//  GAME STATE
+// ═══════════════════════════════════════════════════════════
+const STATE = { MENU:0, MERGE:1, FLIGHT:2, RESULT:3 };
+let state = STATE.MENU;
+let coins = 100;
+let highScore = 0;
+let totalRuns = 0;
+
+// Merge board
+const GCOLS = 5, GROWS = 4;
+let grid = [];
+let dragItem = null;
+let buyCost = 10;
+
+// Flight state
+let fLevel = 0, fFleet = 1, fLane = 1, fTargetLane = 1;
+let fDist = 0, fSpeed = 0, fMaxDist = 8000;
+let fGates = [], fClouds = [];
+let fScore = 0, fCombo = 0;
+let screenShake = 0, evolveFlash = 0;
+let fRunning = false;
+
+// Result
+let rScore=0, rCoins=0, rLevel=0, rFleet=0;
+
+// Transition
+let transA=0, transT=0, transCB=null;
+function goTo(newState,cb){
+    transT=1;
+    transCB=()=>{ state=newState; if(cb)cb(); transT=0; };
+}
+function updateTrans(dt){
+    if(transT>transA){ transA=Math.min(1,transA+dt*3.5); if(transA>=1&&transCB){transCB();transCB=null;} }
+    else if(transT<transA){ transA=Math.max(0,transA-dt*3.5); }
+}
+
+// ═══════════════════════════════════════════════════════════
+//  MERGE PHASE
+// ═══════════════════════════════════════════════════════════
+function initMerge(){
+    if(grid.length===0){
+        grid=new Array(GCOLS*GROWS).fill(null);
+        grid[7]={level:0}; grid[12]={level:0}; grid[17]={level:0};
+    }
+    buyCost=calcCost();
+}
+function calcCost(){
+    return Math.floor(10+grid.filter(g=>g!==null).length*8);
+}
+function buyPlane(){
+    const cost=calcCost();
+    if(coins<cost) return;
+    const empty=[];
+    for(let i=0;i<grid.length;i++) if(grid[i]===null) empty.push(i);
+    if(empty.length===0) return;
+    coins-=cost;
+    grid[empty[randInt(0,empty.length-1)]]={level:0};
+    buyCost=calcCost();
+    sfxBuy();
+}
+function gridMetrics(){
+    const pad=15, top=110;
+    const maxCellW=(W-pad*2)/GCOLS;
+    const maxCellH=(H-top-170)/GROWS;
+    const cell=Math.min(maxCellW, maxCellH, 90);
+    const tw=cell*GCOLS, th=cell*GROWS;
+    return {sx:(W-tw)/2, sy:top, cell, tw, th};
+}
+function cellCenter(idx){
+    const c=idx%GCOLS, r=Math.floor(idx/GCOLS), m=gridMetrics();
+    return {x:m.sx+c*m.cell+m.cell/2, y:m.sy+r*m.cell+m.cell/2};
+}
+function hitGrid(px,py){
+    const m=gridMetrics();
+    const c=Math.floor((px-m.sx)/m.cell), r=Math.floor((py-m.sy)/m.cell);
+    if(c<0||c>=GCOLS||r<0||r>=GROWS) return -1;
+    return r*GCOLS+c;
+}
+function highestPlane(){ let b=-1; for(const g of grid) if(g&&g.level>b) b=g.level; return b; }
+function fleetCount(){ return grid.filter(g=>g!==null).length; }
+
+function drawMerge(){
+    // BG
+    const bg=ctx.createLinearGradient(0,0,0,H);
+    bg.addColorStop(0,'#0a0a2e'); bg.addColorStop(1,'#1a1a4e');
+    ctx.fillStyle=bg; ctx.fillRect(0,0,W,H);
+
+    // Stars
+    ctx.fillStyle='rgba(255,255,255,0.3)';
+    for(let i=0;i<40;i++){
+        ctx.fillRect((i*137.5)%W,(i*97.3+Math.sin(Date.now()/2000+i)*3)%H,1.5,1.5);
+    }
+
+    // Title
+    ctx.fillStyle='#fff'; ctx.font='bold 22px sans-serif'; ctx.textAlign='center';
+    ctx.fillText('✈️ 合并飞机',cx,35);
+
+    // Coins
+    ctx.font='bold 18px sans-serif'; ctx.fillStyle='#FFD700'; ctx.textAlign='left';
+    ctx.fillText('💰 '+coins,20,65);
+
+    // Best plane
+    const hl=highestPlane();
+    if(hl>=0){
+        ctx.textAlign='right'; ctx.fillStyle=PLANES[hl].color; ctx.font='bold 14px sans-serif';
+        ctx.fillText('最高: '+PLANES[hl].name,W-20,58);
+        ctx.fillStyle='#aaa'; ctx.font='12px sans-serif';
+        ctx.fillText('飞机数: '+fleetCount(),W-20,76);
+    }
+
+    // Grid
+    const m=gridMetrics();
+    for(let i=0;i<GCOLS*GROWS;i++){
+        const col=i%GCOLS, row=Math.floor(i/GCOLS);
+        const gx=m.sx+col*m.cell, gy=m.sy+row*m.cell;
+        const pad=3;
+        ctx.fillStyle=grid[i]?'rgba(255,255,255,0.08)':'rgba(255,255,255,0.03)';
+        ctx.strokeStyle='rgba(255,255,255,0.12)'; ctx.lineWidth=1;
+        roundRect(gx+pad,gy+pad,m.cell-pad*2,m.cell-pad*2,8);
+        ctx.fill(); ctx.stroke();
+
+        if(grid[i]&&!(dragItem&&dragItem.idx===i)){
+            const sc=(m.cell-20)/50;
+            drawPlane(grid[i].level,gx+m.cell/2,gy+m.cell/2,sc);
+            ctx.fillStyle=PLANES[grid[i].level].color;
+            ctx.font='bold 10px sans-serif'; ctx.textAlign='center';
+            ctx.fillText('Lv.'+(grid[i].level+1),gx+m.cell/2,gy+m.cell-8);
+        }
+    }
+
+    // Drag item
+    if(dragItem&&grid[dragItem.idx]){
+        const lv=grid[dragItem.idx].level, sc=(m.cell-10)/50;
+        ctx.globalAlpha=0.9;
+        ctx.shadowColor=PLANES[lv].glow; ctx.shadowBlur=15;
+        drawPlane(lv,dragItem.x,dragItem.y,sc*1.15);
+        ctx.shadowBlur=0; ctx.globalAlpha=1;
+
+        // Highlight merge targets
+        for(let i=0;i<grid.length;i++){
+            if(i!==dragItem.idx&&grid[i]&&grid[i].level===lv&&lv<PLANES.length-1){
+                const c=cellCenter(i);
+                ctx.strokeStyle='#4CAF50'; ctx.lineWidth=2.5;
+                ctx.setLineDash([5,5]);
+                ctx.beginPath(); ctx.arc(c.x,c.y,m.cell/2-6,0,Math.PI*2); ctx.stroke();
+                ctx.setLineDash([]);
+            }
+        }
+    }
+
+    // Buttons
+    const btnY=m.sy+m.th+20, btnH=50, btnW=(W-50)/2;
+    const canBuy=coins>=buyCost&&grid.some(g=>g===null);
+
+    // Buy btn
+    ctx.fillStyle=canBuy?'#1976D2':'#333';
+    roundRect(15,btnY,btnW,btnH,12); ctx.fill();
+    ctx.fillStyle=canBuy?'#fff':'#666'; ctx.font='bold 16px sans-serif'; ctx.textAlign='center';
+    ctx.fillText('购买 ✈️',15+btnW/2,btnY+22);
+    ctx.font='13px sans-serif'; ctx.fillStyle=canBuy?'#FFD700':'#555';
+    ctx.fillText('💰 '+buyCost,15+btnW/2,btnY+42);
+
+    // Fly btn
+    const canFly=highestPlane()>=0;
+    if(canFly){
+        const fg=ctx.createLinearGradient(0,btnY,0,btnY+btnH);
+        fg.addColorStop(0,'#FF6F00'); fg.addColorStop(1,'#E65100');
+        ctx.fillStyle=fg;
+    } else ctx.fillStyle='#333';
+    roundRect(W/2+10,btnY,btnW,btnH,12); ctx.fill();
+    if(canFly){
+        ctx.shadowColor='#FF9800'; ctx.shadowBlur=10+Math.sin(Date.now()/300)*5;
+        roundRect(W/2+10,btnY,btnW,btnH,12); ctx.fill();
+        ctx.shadowBlur=0;
+    }
+    ctx.fillStyle=canFly?'#fff':'#666'; ctx.font='bold 18px sans-serif';
+    ctx.fillText('🚀 起飞！',W/2+10+btnW/2,btnY+32);
+
+    // Hint
+    ctx.fillStyle='rgba(255,255,255,0.4)'; ctx.font='12px sans-serif'; ctx.textAlign='center';
+    ctx.fillText('拖拽相同等级飞机进行合并升级',cx,btnY+btnH+25);
+    if(highScore>0){
+        ctx.fillStyle='rgba(255,255,255,0.3)'; ctx.fillText('最高分: '+highScore,cx,btnY+btnH+45);
+    }
+}
+
+function mergeTouch(tx,ty,type){
+    const m=gridMetrics();
+    if(type==='down'){
+        ensureAudio();
+        const idx=hitGrid(tx,ty);
+        if(idx>=0&&grid[idx]){
+            dragItem={idx,x:tx,y:ty};
+            return;
+        }
+        const btnY=m.sy+m.th+20, btnH=50, btnW=(W-50)/2;
+        if(ty>=btnY&&ty<=btnY+btnH){
+            if(tx<W/2){ buyPlane(); sfxClick(); }
+            else if(highestPlane()>=0){ sfxLaunch(); startFlight(); }
+        }
+    }
+    if(type==='move'&&dragItem){ dragItem.x=tx; dragItem.y=ty; }
+    if(type==='up'&&dragItem){
+        const tidx=hitGrid(dragItem.x,dragItem.y);
+        if(tidx>=0&&tidx!==dragItem.idx){
+            const src=grid[dragItem.idx], tgt=grid[tidx];
+            if(tgt&&tgt.level===src.level&&src.level<PLANES.length-1){
+                grid[tidx]={level:src.level+1};
+                grid[dragItem.idx]=null;
+                const pos=cellCenter(tidx);
+                spawnParticles(pos.x,pos.y,PLANES[src.level+1].glow,20,4);
+                addFloat(pos.x,pos.y-20,PLANES[src.level+1].name+'!',PLANES[src.level+1].color,18);
+                sfxMerge(); buyCost=calcCost();
+            } else if(!tgt){
+                grid[tidx]=grid[dragItem.idx]; grid[dragItem.idx]=null;
+            }
+        }
+        dragItem=null;
+    }
+}
+
+// ═══════════════════════════════════════════════════════════
+//  FLIGHT PHASE
+// ═══════════════════════════════════════════════════════════
+function startFlight(){
+    goTo(STATE.FLIGHT,()=>{
+        fLevel=highestPlane(); fFleet=fleetCount();
+        fLane=1; fTargetLane=1; fDist=0; fSpeed=4;
+        fGates=[]; fClouds=[]; fScore=0; fCombo=0;
+        evolveFlash=0; screenShake=0;
+        fMaxDist=6000+totalRuns*500;
+        fRunning=true;
+        for(let i=0;i<15;i++) fClouds.push({x:rand(0,W),y:rand(-200,H+200),w:rand(60,160),sp:rand(0.3,1),op:rand(0.1,0.3)});
+        genGates();
+    });
+}
+
+function genGates(){
+    fGates=[];
+    const sp=480, n=Math.floor(fMaxDist/sp);
+    for(let i=0;i<n;i++){
+        const d=600+i*sp;
+        const lanes=[0,1,2].sort(()=>Math.random()-0.5);
+        const useLanes=Math.random()<0.3?3:2;
+        let hasGood=false;
+        for(let j=0;j<useLanes;j++){
+            const r=Math.random();
+            let type,val;
+            if(r<0.25){type='evolve';val=1;hasGood=true;}
+            else if(r<0.45){type='multiply';val=Math.random()<0.5?2:3;hasGood=true;}
+            else if(r<0.6){type='add';val=randInt(2,5);hasGood=true;}
+            else if(r<0.75){type='devolve';val=1;}
+            else if(r<0.88){type='divide';val=2;}
+            else{type='subtract';val=randInt(2,4);}
+            fGates.push({lane:lanes[j],dist:d,type,val,hit:false});
+        }
+        if(!hasGood){
+            fGates[fGates.length-1].type='evolve';
+            fGates[fGates.length-1].val=1;
+        }
+    }
+}
+
+function gateColor(t){
+    const m={evolve:'#4CAF50',multiply:'#2196F3',add:'#00BCD4',devolve:'#f44336',divide:'#FF5722',subtract:'#E91E63'};
+    return m[t]||'#666';
+}
+function gateText(g){
+    const m={evolve:'进化 ↑',multiply:'×'+g.val,add:'+'+g.val,devolve:'退化 ↓',divide:'÷'+g.val,subtract:'-'+g.val};
+    return m[g.type]||'?';
+}
+
+function drawFlight(){
+    // Sky
+    const sky=ctx.createLinearGradient(0,0,0,H);
+    sky.addColorStop(0,'#1565C0'); sky.addColorStop(0.5,'#42A5F5'); sky.addColorStop(1,'#90CAF9');
+    ctx.fillStyle=sky; ctx.fillRect(0,0,W,H);
+
+    if(screenShake>0){ ctx.save(); ctx.translate(rand(-screenShake,screenShake),rand(-screenShake,screenShake)); }
+
+    // Clouds
+    for(const cl of fClouds){
+        ctx.fillStyle='rgba(255,255,255,'+cl.op+')';
+        const cy2=((cl.y-fDist*cl.sp*0.1)%(H+400))-200;
+        ctx.beginPath(); ctx.arc(cl.x,cy2,cl.w/3,0,Math.PI*2); ctx.fill();
+        ctx.beginPath(); ctx.arc(cl.x-cl.w/4,cy2+5,cl.w/4,0,Math.PI*2); ctx.fill();
+        ctx.beginPath(); ctx.arc(cl.x+cl.w/4,cy2+5,cl.w/4,0,Math.PI*2); ctx.fill();
+    }
+
+    // Track
+    const trackW=Math.min(W-40,320), trackX=(W-trackW)/2, laneW=trackW/3;
+    ctx.fillStyle='rgba(0,0,0,0.15)'; ctx.fillRect(trackX,0,trackW,H);
+
+    // Lane dividers (dashed)
+    ctx.strokeStyle='rgba(255,255,255,0.2)'; ctx.lineWidth=2;
+    ctx.setLineDash([20,20]); ctx.lineDashOffset=(-(fDist*2))%40;
+    for(let i=1;i<3;i++){
+        ctx.beginPath(); ctx.moveTo(trackX+i*laneW,0); ctx.lineTo(trackX+i*laneW,H); ctx.stroke();
+    }
+    ctx.setLineDash([]);
+
+    // Track edges
+    ctx.strokeStyle='rgba(255,255,255,0.4)'; ctx.lineWidth=3;
+    ctx.beginPath(); ctx.moveTo(trackX,0); ctx.lineTo(trackX,H); ctx.stroke();
+    ctx.beginPath(); ctx.moveTo(trackX+trackW,0); ctx.lineTo(trackX+trackW,H); ctx.stroke();
+
+    // Gates
+    for(const g of fGates){
+        if(g.hit) continue;
+        const sy=H*0.8-(g.dist-fDist)*0.5;
+        if(sy<-80||sy>H+80) continue;
+        const gx=trackX+g.lane*laneW;
+        const col=gateColor(g.type);
+        ctx.globalAlpha=0.85; ctx.fillStyle=col;
+        roundRect(gx+4,sy-25,laneW-8,50,10); ctx.fill();
+        ctx.globalAlpha=1; ctx.strokeStyle='#fff'; ctx.lineWidth=2;
+        roundRect(gx+4,sy-25,laneW-8,50,10); ctx.stroke();
+        ctx.fillStyle='#fff'; ctx.font='bold 15px sans-serif'; ctx.textAlign='center';
+        ctx.fillText(gateText(g),gx+laneW/2,sy+5);
+    }
+
+    // Player position
+    const px=trackX+(lerp(fLane,fTargetLane,0.5)+0.5)*laneW;
+    const py=H*0.75;
+
+    // Fleet
+    const disp=Math.min(fFleet,20);
+    if(disp>1){
+        for(let i=1;i<disp;i++){
+            const fc=(i%3)-1, fr=Math.floor(i/3);
+            ctx.globalAlpha=0.5;
+            drawPlane(fLevel,px+fc*(laneW*0.25)+rand(-1,1),py+30+fr*22+rand(-1,1),0.45);
+            ctx.globalAlpha=1;
+        }
+    }
+
+    // Engine trail
+    if(fLevel>=3){
+        const cols=['#FF6F00','#FFB300','#FFF176'];
+        for(let i=0;i<6;i++){
+            ctx.globalAlpha=0.3-i*0.04; ctx.fillStyle=cols[i%3];
+            ctx.beginPath(); ctx.arc(px+rand(-2,2),py+22+i*8,4-i*0.5,0,Math.PI*2); ctx.fill();
+        }
+        ctx.globalAlpha=1;
+    }
+
+    // Main plane
+    if(evolveFlash>0){ ctx.shadowColor=PLANES[fLevel].glow; ctx.shadowBlur=30*evolveFlash; }
+    drawPlane(fLevel,px,py,0.8+fLevel*0.05);
+    ctx.shadowBlur=0;
+
+    // HUD - progress bar
+    const prog=clamp(fDist/fMaxDist,0,1);
+    const barW2=W-40;
+    ctx.fillStyle='rgba(0,0,0,0.3)';
+    roundRect(20,15,barW2,8,4); ctx.fill();
+    const pg=ctx.createLinearGradient(20,0,20+barW2*prog,0);
+    pg.addColorStop(0,'#4CAF50'); pg.addColorStop(1,'#8BC34A');
+    ctx.fillStyle=pg;
+    roundRect(20,15,Math.max(8,barW2*prog),8,4); ctx.fill();
+    ctx.fillStyle='#fff'; ctx.font='14px sans-serif'; ctx.textAlign='center';
+    ctx.fillText('✈️',20+barW2*prog,38);
+
+    // Score
+    ctx.fillStyle='#fff'; ctx.font='bold 20px sans-serif'; ctx.textAlign='left';
+    ctx.fillText('⭐ '+fScore,20,68);
+
+    // Plane info
+    ctx.textAlign='right'; ctx.font='bold 14px sans-serif'; ctx.fillStyle=PLANES[fLevel].color;
+    ctx.fillText(PLANES[fLevel].name,W-20,55);
+    ctx.fillStyle='#fff'; ctx.font='13px sans-serif';
+    ctx.fillText('×'+fFleet+' 架',W-20,72);
+
+    // Combo
+    if(fCombo>1){
+        ctx.textAlign='center'; ctx.font='bold 16px sans-serif'; ctx.fillStyle='#FFD700';
+        ctx.fillText('COMBO ×'+fCombo+'!',cx,95);
+    }
+
+    // Flash
+    if(evolveFlash>0){
+        ctx.fillStyle='rgba(255,255,255,'+evolveFlash*0.3+')';
+        ctx.fillRect(0,0,W,H);
+    }
+
+    // Control hint (first 2 seconds)
+    if(fDist<400){
+        ctx.globalAlpha=1-fDist/400;
+        ctx.fillStyle='rgba(0,0,0,0.5)';
+        roundRect(cx-120,H*0.5-20,240,40,10); ctx.fill();
+        ctx.fillStyle='#fff'; ctx.font='14px sans-serif'; ctx.textAlign='center';
+        ctx.fillText('← 点击左/右半屏切换跑道 →',cx,H*0.5+5);
+        ctx.globalAlpha=1;
+    }
+
+    if(screenShake>0) ctx.restore();
+}
+
+function updateFlight(dt){
+    if(!fRunning) return;
+    if(screenShake>0) screenShake=Math.max(0,screenShake-dt*20);
+    if(evolveFlash>0) evolveFlash=Math.max(0,evolveFlash-dt*3);
+
+    fSpeed=4+totalRuns*0.3;
+    fDist+=fSpeed;
+    fLane=lerp(fLane,fTargetLane,0.15);
+
+    // Gate collision
+    const trackW=Math.min(W-40,320), trackX=(W-trackW)/2, laneW=trackW/3;
+    const py=H*0.75;
+    for(const g of fGates){
+        if(g.hit) continue;
+        const sy=H*0.8-(g.dist-fDist)*0.5;
+        if(Math.abs(sy-py)<30&&Math.round(fTargetLane)===g.lane){
+            g.hit=true;
+            const gx=trackX+(g.lane+0.5)*laneW;
+            switch(g.type){
+                case 'evolve':
+                    if(fLevel<PLANES.length-1){
+                        fLevel++; evolveFlash=1; screenShake=5; fCombo++;
+                        spawnParticles(gx,py,PLANES[fLevel].glow,25,5);
+                        addFloat(gx,py-40,'进化! '+PLANES[fLevel].name,PLANES[fLevel].color,22);
+                        sfxEvolve(); fScore+=PLANES[fLevel].power*fCombo;
+                    } else { addFloat(gx,py-40,'已满级!','#FFD700',18); fScore+=500; sfxGood(); }
+                    break;
+                case 'multiply':
+                    fFleet=Math.min(fFleet*g.val,99); fCombo++;
+                    spawnParticles(gx,py,'#2196F3',15,4);
+                    addFloat(gx,py-40,'×'+g.val+'!','#2196F3',24); sfxGood(); fScore+=fFleet*5;
+                    break;
+                case 'add':
+                    fFleet=Math.min(fFleet+g.val,99); fCombo++;
+                    spawnParticles(gx,py,'#00BCD4',10,3);
+                    addFloat(gx,py-40,'+'+g.val,'#00BCD4',22); sfxGood(); fScore+=g.val*10;
+                    break;
+                case 'devolve':
+                    if(fLevel>0){ fLevel--; screenShake=8; }
+                    spawnParticles(gx,py,'#f44336',15,4);
+                    addFloat(gx,py-40,'退化!','#f44336',20); sfxBad(); fCombo=0;
+                    break;
+                case 'divide':
+                    fFleet=Math.max(1,Math.floor(fFleet/g.val)); screenShake=5;
+                    spawnParticles(gx,py,'#FF5722',12,3);
+                    addFloat(gx,py-40,'÷'+g.val,'#FF5722',22); sfxBad(); fCombo=0;
+                    break;
+                case 'subtract':
+                    fFleet=Math.max(0,fFleet-g.val); screenShake=5;
+                    spawnParticles(gx,py,'#E91E63',12,3);
+                    addFloat(gx,py-40,'-'+g.val,'#E91E63',22); sfxBad(); fCombo=0;
+                    break;
+            }
+        }
+    }
+
+    if(fDist>=fMaxDist||fFleet<=0){
+        fRunning=false;
+        setTimeout(()=>{
+            const bonus=fFleet*PLANES[fLevel].power;
+            fScore+=bonus;
+            const earned=Math.floor(fScore/5)+10;
+            goTo(STATE.RESULT,()=>{
+                rScore=fScore; rCoins=earned; rLevel=fLevel; rFleet=fFleet;
+                coins+=earned;
+                if(fScore>highScore) highScore=fScore;
+                totalRuns++; sfxResult();
+            });
+        },500);
+    }
+}
+
+function flightTouch(tx,ty,type){
+    if(type==='down'){
+        ensureAudio();
+        if(tx<W/2) fTargetLane=Math.max(0,fTargetLane-1);
+        else fTargetLane=Math.min(2,fTargetLane+1);
+        sfxClick();
+    }
+}
+
+// ═══════════════════════════════════════════════════════════
+//  RESULT SCREEN
+// ═══════════════════════════════════════════════════════════
+function drawResult(){
+    const bg=ctx.createLinearGradient(0,0,0,H);
+    bg.addColorStop(0,'#0D47A1'); bg.addColorStop(1,'#1A237E');
+    ctx.fillStyle=bg; ctx.fillRect(0,0,W,H);
+
+    ctx.fillStyle='rgba(255,255,255,0.4)';
+    for(let i=0;i<50;i++) ctx.fillRect((i*137.5+42)%W,(i*97.3+Math.sin(Date.now()/2000+i)*3)%(H*0.6),2,2);
+
+    // Plane display
+    const dy=H*0.18;
+    drawPlane(rLevel,cx,dy,1.8);
+
+    ctx.fillStyle='#FFD700'; ctx.font='bold 28px sans-serif'; ctx.textAlign='center';
+    ctx.fillText('🎉 飞行结束!',cx,dy+70);
+
+    // Stats card
+    const cY=dy+100, cH=180, cW=Math.min(W-40,300), cX=(W-cW)/2;
+    ctx.fillStyle='rgba(255,255,255,0.1)';
+    roundRect(cX,cY,cW,cH,16); ctx.fill();
+    ctx.strokeStyle='rgba(255,255,255,0.2)'; ctx.lineWidth=1;
+    roundRect(cX,cY,cW,cH,16); ctx.stroke();
+
+    const lh=36, tx2=cX+20, vx=cX+cW-20;
+    let ly=cY+35;
+
+    ctx.font='16px sans-serif'; ctx.textAlign='left'; ctx.fillStyle='rgba(255,255,255,0.7)';
+    ctx.fillText('最终飞机',tx2,ly);
+    ctx.textAlign='right'; ctx.fillStyle=PLANES[rLevel].color; ctx.font='bold 16px sans-serif';
+    ctx.fillText(PLANES[rLevel].name,vx,ly);
+
+    ly+=lh; ctx.font='16px sans-serif'; ctx.textAlign='left'; ctx.fillStyle='rgba(255,255,255,0.7)';
+    ctx.fillText('飞机数量',tx2,ly);
+    ctx.textAlign='right'; ctx.fillStyle='#fff'; ctx.font='bold 16px sans-serif';
+    ctx.fillText('×'+rFleet,vx,ly);
+
+    ly+=lh; ctx.font='16px sans-serif'; ctx.textAlign='left'; ctx.fillStyle='rgba(255,255,255,0.7)';
+    ctx.fillText('得分',tx2,ly);
+    ctx.textAlign='right'; ctx.fillStyle='#FFD700'; ctx.font='bold 18px sans-serif';
+    ctx.fillText('⭐ '+rScore,vx,ly);
+
+    ly+=lh; ctx.font='16px sans-serif'; ctx.textAlign='left'; ctx.fillStyle='rgba(255,255,255,0.7)';
+    ctx.fillText('获得金币',tx2,ly);
+    ctx.textAlign='right'; ctx.fillStyle='#FFD700'; ctx.font='bold 18px sans-serif';
+    ctx.fillText('💰 +'+rCoins,vx,ly);
+
+    // Continue btn
+    const bY=cY+cH+30, bW=Math.min(W-60,260), bX=(W-bW)/2, bH=55;
+    const btnG=ctx.createLinearGradient(bX,bY,bX,bY+bH);
+    btnG.addColorStop(0,'#4CAF50'); btnG.addColorStop(1,'#388E3C');
+    ctx.fillStyle=btnG;
+    ctx.shadowColor='#4CAF50'; ctx.shadowBlur=10+Math.sin(Date.now()/300)*5;
+    roundRect(bX,bY,bW,bH,14); ctx.fill();
+    ctx.shadowBlur=0;
+    ctx.fillStyle='#fff'; ctx.font='bold 20px sans-serif'; ctx.textAlign='center';
+    ctx.fillText('继续 →',cx,bY+35);
+
+    if(rScore>=highScore&&highScore>0){
+        ctx.fillStyle='#FF9800'; ctx.font='bold 14px sans-serif';
+        ctx.fillText('🏆 新纪录!',cx,bY+bH+30);
+    }
+}
+
+function resultTouch(tx,ty,type){
+    if(type==='down'){ ensureAudio(); sfxClick(); goTo(STATE.MERGE,()=>initMerge()); }
+}
+
+// ═══════════════════════════════════════════════════════════
+//  MENU SCREEN
+// ═══════════════════════════════════════════════════════════
+function drawMenu(){
+    const bg=ctx.createLinearGradient(0,0,0,H);
+    bg.addColorStop(0,'#0D47A1'); bg.addColorStop(0.5,'#1565C0'); bg.addColorStop(1,'#0a0a2e');
+    ctx.fillStyle=bg; ctx.fillRect(0,0,W,H);
+
+    // BG planes
+    const t=Date.now()/1000;
+    for(let i=0;i<6;i++){
+        const px2=W*0.2+Math.sin(t*0.5+i*1.5)*W*0.3;
+        const py2=((H*0.1+i*H*0.15+Date.now()*0.015)%(H+100))-50;
+        ctx.globalAlpha=0.12;
+        drawPlane(i%PLANES.length,px2,py2,0.6,Math.sin(t+i)*0.1);
+        ctx.globalAlpha=1;
+    }
+
+    // Stars
+    ctx.fillStyle='rgba(255,255,255,0.5)';
+    for(let i=0;i<60;i++){
+        const sx=(i*137.5+42)%W;
+        const sy=(i*97.3+Math.sin(Date.now()/1500+i)*5)%H;
+        ctx.fillRect(sx,sy,1+Math.sin(Date.now()/500+i)*0.5,1+Math.sin(Date.now()/500+i)*0.5);
+    }
+
+    // Showcase plane
+    const tY=H*0.22;
+    const showLv=Math.floor(Date.now()/2000)%PLANES.length;
+    const showSc=1.5+Math.sin(Date.now()/600)*0.1;
+    ctx.shadowColor=PLANES[showLv].glow; ctx.shadowBlur=20;
+    drawPlane(showLv,cx,tY-20,showSc);
+    ctx.shadowBlur=0;
+
+    // Title
+    ctx.font='bold 32px sans-serif'; ctx.textAlign='center';
+    const tg=ctx.createLinearGradient(cx-120,0,cx+120,0);
+    tg.addColorStop(0,'#FFD700'); tg.addColorStop(0.5,'#FFF176'); tg.addColorStop(1,'#FFD700');
+    ctx.fillStyle=tg;
+    ctx.fillText('Epic Plane',cx,tY+50);
+    ctx.fillText('Evolution',cx,tY+86);
+
+    ctx.fillStyle='rgba(255,255,255,0.5)'; ctx.font='14px sans-serif';
+    ctx.fillText('飞机进化',cx,tY+110);
+
+    // Start btn
+    const bW=Math.min(W-60,240), bX=(W-bW)/2, bY=H*0.58, bH=60;
+    const sg=ctx.createLinearGradient(bX,bY,bX,bY+bH);
+    sg.addColorStop(0,'#FF6F00'); sg.addColorStop(1,'#E65100');
+    ctx.fillStyle=sg;
+    ctx.shadowColor='#FF9800'; ctx.shadowBlur=15+Math.sin(Date.now()/300)*8;
+    roundRect(bX,bY,bW,bH,16); ctx.fill();
+    ctx.shadowBlur=0;
+    ctx.fillStyle='#fff'; ctx.font='bold 22px sans-serif';
+    ctx.fillText('🚀 开始游戏',cx,bY+38);
+
+    if(highScore>0){
+        ctx.fillStyle='rgba(255,255,255,0.4)'; ctx.font='14px sans-serif';
+        ctx.fillText('最高分: ⭐ '+highScore,cx,bY+bH+35);
+    }
+
+    ctx.fillStyle='rgba(255,255,255,0.35)'; ctx.font='12px sans-serif';
+    ctx.fillText('合并飞机 → 升级进化 → 冲刺飞行',cx,H-50);
+    ctx.fillText('No ADs ✨',cx,H-30);
+}
+
+function menuTouch(tx,ty,type){
+    if(type==='down'){ ensureAudio(); sfxClick(); goTo(STATE.MERGE,()=>initMerge()); }
+}
+
+// ═══════════════════════════════════════════════════════════
+//  INPUT
+// ═══════════════════════════════════════════════════════════
+function getPos(e){
+    if(e.touches&&e.touches.length>0) return {x:e.touches[0].clientX,y:e.touches[0].clientY};
+    if(e.changedTouches&&e.changedTouches.length>0) return {x:e.changedTouches[0].clientX,y:e.changedTouches[0].clientY};
+    return {x:e.clientX,y:e.clientY};
+}
+function onDown(e){ e.preventDefault(); const p=getPos(e);
+    if(state===STATE.MENU) menuTouch(p.x,p.y,'down');
+    else if(state===STATE.MERGE) mergeTouch(p.x,p.y,'down');
+    else if(state===STATE.FLIGHT) flightTouch(p.x,p.y,'down');
+    else if(state===STATE.RESULT) resultTouch(p.x,p.y,'down');
+}
+function onMove(e){ e.preventDefault(); const p=getPos(e); if(state===STATE.MERGE) mergeTouch(p.x,p.y,'move'); }
+function onUp(e){ e.preventDefault(); const p=getPos(e); if(state===STATE.MERGE) mergeTouch(p.x,p.y,'up'); }
+
+canvas.addEventListener('mousedown',onDown);
+canvas.addEventListener('mousemove',onMove);
+canvas.addEventListener('mouseup',onUp);
+canvas.addEventListener('touchstart',onDown,{passive:false});
+canvas.addEventListener('touchmove',onMove,{passive:false});
+canvas.addEventListener('touchend',onUp,{passive:false});
+
+document.addEventListener('keydown',(e)=>{
+    if(state===STATE.FLIGHT){
+        if(e.key==='ArrowLeft'||e.key==='a'||e.key==='A'){ fTargetLane=Math.max(0,fTargetLane-1); sfxClick(); }
+        if(e.key==='ArrowRight'||e.key==='d'||e.key==='D'){ fTargetLane=Math.min(2,fTargetLane+1); sfxClick(); }
+    }
+    if(state===STATE.MENU&&(e.key===' '||e.key==='Enter')){ ensureAudio(); sfxClick(); goTo(STATE.MERGE,()=>initMerge()); }
+});
+
+// ═══════════════════════════════════════════════════════════
+//  MAIN LOOP
+// ═══════════════════════════════════════════════════════════
+let lastT=0;
+function loop(ts){
+    const dt=Math.min((ts-lastT)/1000,0.05);
+    lastT=ts;
+    ctx.clearRect(0,0,W,H);
+
+    updateParticles(dt); updateFloats(dt); updateTrans(dt);
+    if(state===STATE.FLIGHT) updateFlight(dt);
+
+    try{
+        if(state===STATE.MENU) drawMenu();
+        else if(state===STATE.MERGE) drawMerge();
+        else if(state===STATE.FLIGHT) drawFlight();
+        else if(state===STATE.RESULT) drawResult();
+    }catch(err){
+        ctx.fillStyle='#fff'; ctx.font='14px sans-serif'; ctx.textAlign='center';
+        ctx.fillText('Render Error: '+err.message,cx,cy);
+    }
+
+    drawParticles(); drawFloats();
+
+    if(transA>0){
+        ctx.fillStyle='rgba(0,0,0,'+transA+')';
+        ctx.fillRect(0,0,W,H);
+    }
+
+    requestAnimationFrame(loop);
+}
+requestAnimationFrame(loop);
+
+})();
+</script>
+</body>
+</html>
